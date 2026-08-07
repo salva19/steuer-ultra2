@@ -1,0 +1,5 @@
+brain/venv/
+brain/index/
+brain/__pycache__/
+**/__pycache__/
+*.pyc

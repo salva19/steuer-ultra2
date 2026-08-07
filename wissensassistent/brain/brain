@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""CLI: `brain suche "die Frage"` und `brain index`.
+
+Läuft im Vault-venv. Für den produktiven Indexlauf bitte reindex.sh
+verwenden (Baustein 3, speichergedeckelter systemd-Job), nicht `brain index`
+direkt — dieser Befehl ist nur für schnelle lokale Tests ohne Speicherdeckel.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from common import DB_PATH  # noqa: E402
+from search import hybrid_search, open_db  # noqa: E402
+
+
+def cmd_suche(args: argparse.Namespace) -> int:
+    try:
+        conn = open_db(DB_PATH)
+    except FileNotFoundError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+
+    model = None
+    if not args.woertlich:
+        try:
+            from sentence_transformers import SentenceTransformer
+
+            model = SentenceTransformer("paraphrase-multilingual-MiniLM-L12-v2")
+        except ImportError:
+            print("Hinweis: sentence-transformers nicht installiert, nur Wortsuche.", file=sys.stderr)
+
+    hits = hybrid_search(conn, model, args.frage, limit=args.limit, woertlich=args.woertlich)
+    conn.close()
+
+    if not hits:
+        print("Keine Treffer.")
+        return 0
+
+    for i, hit in enumerate(hits, 1):
+        heading = f" [{hit.heading}]" if hit.heading else ""
+        print(f"{i}. {hit.note_rel_path}{heading}  (score={hit.score:.4f}, {hit.source})")
+        print(f"   {hit.text[:200]}")
+        print()
+    return 0
+
+
+def cmd_index(args: argparse.Namespace) -> int:
+    print(
+        "Achtung: Für den echten Betrieb reindex.sh (systemd-run mit MemoryMax) "
+        "statt 'brain index' verwenden. Fahre trotzdem fort ...",
+        file=sys.stderr,
+    )
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import indexer
+
+    sys.argv = ["indexer.py"] + (["--skip-embeddings"] if args.skip_embeddings else [])
+    indexer.main()
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="brain", description="Hybrid-Suche über den Vault")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_suche = sub.add_parser("suche", help="Vault durchsuchen")
+    p_suche.add_argument("frage", help="Suchanfrage")
+    p_suche.add_argument("--woertlich", action="store_true", help="Nur Wortsuche, kein Modell (z. B. für Eigennamen)")
+    p_suche.add_argument("--limit", type=int, default=5, help="Anzahl Treffer (Standard: 5)")
+    p_suche.set_defaults(func=cmd_suche)
+
+    p_index = sub.add_parser("index", help="Index neu bauen (nur für Tests, sonst reindex.sh)")
+    p_index.add_argument("--skip-embeddings", action="store_true")
+    p_index.set_defaults(func=cmd_index)
+
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
